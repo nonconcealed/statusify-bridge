@@ -2,7 +2,7 @@
   {
     "name": "Statusify Bridge",
     "description": "Custom bridge extension",
-    "main": "yourfile.js",
+    "main": "statusify.js",
     "readme": "README.md"
   }
 ]
