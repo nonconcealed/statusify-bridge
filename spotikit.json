@@ -10,5 +10,7 @@
       "url": "https://github.com"
     }
   ],
+  "tags": ["discord", "rpc", "statusify"],
+  "spotify": "1.2.0 - 1.3.9",
   "main": "statusify.js"
 }
