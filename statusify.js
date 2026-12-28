@@ -1,8 +1,11 @@
 (async () => {
-    while (!window.Spicetify?.Player || !window.Spicetify?.CosmosAsync) {
+    const getApi = () => window.Spicetify || window.Spotikit;
+
+    while (!getApi()?.Player) {
         await new Promise(r => setTimeout(r, 300));
     }
 
+    const Spicetify = getApi();
     const BRIDGE_VERSION = "1.0.0";
     const ASK_TIMEOUT_MS = 2000;
     const STEADY_MS = 150;
@@ -78,7 +81,6 @@
             resyncedAt = Date.now();
             try {
                 await api.seekBy(0);
-                console.log("[LyricsBridge] Resynced after a freeze.");
             } catch (e) {}
         }, wait);
     }
@@ -96,7 +98,6 @@
         ws = new WebSocket("ws://127.0.0.1:8765");
 
         ws.onopen = async () => {
-            console.log("[LyricsBridge] Connected.");
             clearTimeout(reconnectTimer);
             reconnectAttempt = 0;
             lastTrackUri = "";
@@ -106,7 +107,6 @@
                 if (ws?.readyState !== WebSocket.OPEN) break;
                 const item = Spicetify.Player.data?.item;
                 const uri = item?.uri;
-                console.log(`[LyricsBridge] startup attempt ${attempt} — uri:`, uri);
                 if (uri) {
                     lastTrackUri = uri;
                     const posMs = songPosition();
@@ -163,7 +163,7 @@
                             try {
                                 await api.skipTo({ uri: msg.uri, uid: msg.uid || undefined });
                                 done = true;
-                            } catch (e) { console.warn("[LyricsBridge] skipTo failed:", e?.message); }
+                            } catch (e) {}
                         }
                         if (!done && typeof Spicetify.Player.playUri === "function") {
                             try { await Spicetify.Player.playUri(msg.uri); } catch (e) {}
@@ -175,18 +175,10 @@
                     Spicetify.Player.seek(ms);
                     setTimeout(reportState, 120);
                 } else if (msg.type === "skip_instrumental") {
-                    if (!currentLyrics || currentLyrics.mode !== "synced" || !currentLyrics.synced?.length) {
-                        console.log("[LyricsBridge] Skip instrumental: no synced lyrics available");
-                        return;
-                    }
+                    if (!currentLyrics || currentLyrics.mode !== "synced" || !currentLyrics.synced?.length) return;
                     const posMs = songPosition();
                     const nextLine = currentLyrics.synced.find(line => line.startMs > posMs + 500);
-                    if (nextLine) {
-                        console.log(`[LyricsBridge] Skip instrumental: seeking from ${posMs}ms to ${nextLine.startMs}ms`);
-                        Spicetify.Player.seek(nextLine.startMs);
-                    } else {
-                        console.log("[LyricsBridge] Skip instrumental: no next lyric found");
-                    }
+                    if (nextLine) Spicetify.Player.seek(nextLine.startMs);
                 }
             } catch (e) {}
         };
@@ -222,6 +214,7 @@
     const RESOLVER_POLL_MS = 1500;
 
     async function cosmosGetWhenReady(url, trackUri, quiet = false, signal = null) {
+        if (!Spicetify.CosmosAsync?.get) return null;
         const deadline = Date.now() + RESOLVER_WAIT_MS;
         let noted = false;
         for (;;) {
@@ -316,10 +309,7 @@
                 if (abandoned()) return;
                 if (i > 0) {
                     await new Promise(r => setTimeout(r, 1500));
-                    if (Spicetify.Player.data?.item?.uri !== trackUri) {
-                        console.log("[LyricsBridge] Track changed during retry — abandoning");
-                        return;
-                    }
+                    if (Spicetify.Player.data?.item?.uri !== trackUri) return;
                 }
                 const pass = {};
                 attempts++;
@@ -337,9 +327,6 @@
             }
 
             currentLyrics = found ? found.lyrics : null;
-            if (found) {
-                console.log(`[LyricsBridge] Stored ${found.lyrics.synced?.length || 0} synced lyrics in memory`);
-            }
 
             send({
                 type: "lyrics",
@@ -531,12 +518,14 @@
 
     setInterval(tick, 500);
     watchForFreezes();
-    Spicetify.Player.addEventListener("songchange", () => {
-        lastTrackUri = "";
-        currentLyrics = null;
-        abandonStaleFetches(Spicetify.Player.data?.item?.uri);
-        tick().catch(() => {});
-    });
-    Spicetify.Player.addEventListener("onplaypause", () => { tick().catch(() => {}); });
+    if (typeof Spicetify.Player.addEventListener === "function") {
+        Spicetify.Player.addEventListener("songchange", () => {
+            lastTrackUri = "";
+            currentLyrics = null;
+            abandonStaleFetches(Spicetify.Player.data?.item?.uri);
+            tick().catch(() => {});
+        });
+        Spicetify.Player.addEventListener("onplaypause", () => { tick().catch(() => {}); });
+    }
     connect();
 })();
