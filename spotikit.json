@@ -3,6 +3,7 @@
   "name": "Statusify Bridge",
   "description": "Custom bridge extension",
   "branch": "main",
+  "preview": "preview.png",
   "readme": "README.md",
   "authors": [
     {
@@ -11,6 +12,6 @@
     }
   ],
   "tags": ["discord", "rpc", "statusify"],
-  "spotify": "1.2.0 - 1.3.9",
+  "spotify": "1.3.6 - 1.3.9",
   "main": "statusify.js"
 }
