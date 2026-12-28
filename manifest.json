@@ -1,0 +1,8 @@
+[
+  {
+    "name": "Statusify Bridge",
+    "description": "Custom bridge extension",
+    "main": "yourfile.js",
+    "readme": "README.md"
+  }
+]
