@@ -1,11 +1,4 @@
 (async () => {
-    const getApi = () => window.Spicetify || window.Spotikit;
-
-    while (!getApi()?.Player) {
-        await new Promise(r => setTimeout(r, 300));
-    }
-
-    const Spicetify = getApi();
     const BRIDGE_VERSION = "1.0.0";
     const ASK_TIMEOUT_MS = 2000;
     const STEADY_MS = 150;
@@ -21,107 +14,64 @@
     let positionFix = { key: "", ms: 0 };
     const fetchingUris = new Map();
 
-    function abandonStaleFetches(keepUri) {
-        for (const [uri, ctl] of fetchingUris.entries()) {
-            if (uri !== keepUri) {
-                ctl.abort();
-                fetchingUris.delete(uri);
-            }
+    function send(obj) {
+        if (ws?.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify(obj)); } catch (e) {}
         }
     }
 
-    function reportKey() {
-        const st = Spicetify.Player.origin?._state;
-        return `${Spicetify.Player.data?.item?.uri}|${st?.timestamp}|${st?.positionAsOfTimestamp}`;
+    function sendDebug(msg) {
+        send({ type: "lyrics_debug", message: "[Bridge] " + msg });
     }
 
-    function songPosition() {
-        const p = Spicetify.Player.getProgress();
-        return positionFix.ms && positionFix.key === reportKey() ? Math.max(0, Math.round(p + positionFix.ms)) : p;
-    }
-
-    async function checkPosition() {
-        const player = Spicetify.Platform?.PlayerAPI?._contextPlayer;
-        if (typeof player?.getPositionState !== "function" || Spicetify.Platform?.PlaybackAPI?._isLocal === false) return;
-        const start = Date.now();
-        if (askedAt && start - askedAt < ASK_TIMEOUT_MS) return;
-        askedAt = start;
-        const key = reportKey();
-        try {
-            const pos = Number((await player.getPositionState({}))?.position);
-            if (askedAt !== start) return;
-            const now = Date.now();
-            if (!Number.isFinite(pos) || key !== reportKey() || !Spicetify.Player.isPlaying()) return;
-            const at = (start + now) / 2;
-            const before = lastAnswer;
-            lastAnswer = { key, at, pos };
-            if (before?.key !== key || Math.abs((pos - before.pos) - (at - before.at)) > STEADY_MS) return;
-            const off = pos - (Spicetify.Player.getProgress() - (now - at));
-            positionFix = { key, ms: Math.abs(off) >= FIX_MIN_MS ? off : 0 };
-        } catch (e) {
-        } finally {
-            if (askedAt === start) askedAt = 0;
-        }
-    }
-
-    const FREEZE_MS = 700;
-    const RESYNC_AFTER_MS = 1000;
-    const RESYNC_EVERY_MS = 10000;
-    let resyncTimer = null;
-    let resyncedAt = 0;
-
-    function onFreeze() {
-        if (resyncTimer) return;
-        const wait = Math.max(RESYNC_AFTER_MS, resyncedAt + RESYNC_EVERY_MS - Date.now());
-        resyncTimer = setTimeout(async () => {
-            resyncTimer = null;
-            const api = Spicetify.Platform?.PlayerAPI;
-            if (typeof api?.seekBy !== "function" || !Spicetify.Player.isPlaying()
-                || Spicetify.Platform?.PlaybackAPI?._isLocal === false) return;
-            resyncedAt = Date.now();
-            try {
-                await api.seekBy(0);
-            } catch (e) {}
-        }, wait);
-    }
-
-    function watchForFreezes() {
-        try {
-            const src = `let last = Date.now(); setInterval(() => { const now = Date.now(); if (now - last > ${FREEZE_MS}) postMessage(now - last); last = now; }, 250);`;
-            const w = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
-            w.onmessage = onFreeze;
-        } catch (e) {}
+    function getApi() {
+        return window.Spicetify || window.Spotikit || window.spicetify || window.spotikit || null;
     }
 
     function connect() {
-        if (ws?.readyState === WebSocket.OPEN) return;
-        ws = new WebSocket("ws://127.0.0.1:8765");
+        if (ws?.readyState === WebSocket.OPEN || ws?.readyState === WebSocket.CONNECTING) return;
+        try {
+            ws = new WebSocket("ws://127.0.0.1:8765");
+        } catch (e) {
+            reconnectTimer = setTimeout(connect, 2000);
+            return;
+        }
 
         ws.onopen = async () => {
             clearTimeout(reconnectTimer);
             reconnectAttempt = 0;
             lastTrackUri = "";
             send({ type: "hello", version: BRIDGE_VERSION });
-            sendPlayerState(true);
-            for (let attempt = 0; attempt < 8; attempt++) {
-                if (ws?.readyState !== WebSocket.OPEN) break;
-                const item = Spicetify.Player.data?.item;
-                const uri = item?.uri;
-                if (uri) {
-                    lastTrackUri = uri;
-                    const posMs = songPosition();
-                    const durMs = parseInt(item.metadata?.["duration"] || item.duration_ms || 0);
-                    const playing = Spicetify.Player.isPlaying();
-                    await sendTrackAndLyrics(item);
-                    send({ type: "position", position_ms: posMs, duration_ms: durMs, is_playing: playing });
-                    if (!playing) send({ type: "paused" });
-                    break;
+
+            const api = getApi();
+            if (!api?.Player) {
+                const keys = Object.keys(window).filter(k => /spoti|spice|player/i.test(k));
+                sendDebug("Connected to Statusify, but Spicetify.Player is missing. Globals: " + (keys.join(", ") || "none"));
+            } else {
+                sendDebug("Connected and found Player API!");
+                sendPlayerState(true);
+                for (let attempt = 0; attempt < 8; attempt++) {
+                    if (ws?.readyState !== WebSocket.OPEN) break;
+                    const item = api.Player.data?.item;
+                    const uri = item?.uri;
+                    if (uri) {
+                        lastTrackUri = uri;
+                        const posMs = songPosition();
+                        const durMs = parseInt(item.metadata?.["duration"] || item.duration_ms || 0);
+                        const playing = api.Player.isPlaying();
+                        await sendTrackAndLyrics(item);
+                        send({ type: "position", position_ms: posMs, duration_ms: durMs, is_playing: playing });
+                        if (!playing) send({ type: "paused" });
+                        break;
+                    }
+                    await new Promise(r => setTimeout(r, 300));
                 }
-                await new Promise(r => setTimeout(r, 300));
             }
         };
 
         ws.onmessage = async (ev) => {
+            const Spicetify = getApi();
+            if (!Spicetify?.Player) return;
             try {
                 const msg = JSON.parse(ev.data);
                 if (msg.type === "request_state") {
@@ -194,9 +144,49 @@
         };
     }
 
-    function send(obj) {
-        if (ws?.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify(obj)); } catch (e) {}
+    function abandonStaleFetches(keepUri) {
+        for (const [uri, ctl] of fetchingUris.entries()) {
+            if (uri !== keepUri) {
+                ctl.abort();
+                fetchingUris.delete(uri);
+            }
+        }
+    }
+
+    function reportKey() {
+        const Spicetify = getApi();
+        const st = Spicetify?.Player?.origin?._state;
+        return `${Spicetify?.Player?.data?.item?.uri}|${st?.timestamp}|${st?.positionAsOfTimestamp}`;
+    }
+
+    function songPosition() {
+        const Spicetify = getApi();
+        const p = Spicetify?.Player?.getProgress ? Spicetify.Player.getProgress() : 0;
+        return positionFix.ms && positionFix.key === reportKey() ? Math.max(0, Math.round(p + positionFix.ms)) : p;
+    }
+
+    async function checkPosition() {
+        const Spicetify = getApi();
+        const player = Spicetify?.Platform?.PlayerAPI?._contextPlayer;
+        if (typeof player?.getPositionState !== "function" || Spicetify?.Platform?.PlaybackAPI?._isLocal === false) return;
+        const start = Date.now();
+        if (askedAt && start - askedAt < ASK_TIMEOUT_MS) return;
+        askedAt = start;
+        const key = reportKey();
+        try {
+            const pos = Number((await player.getPositionState({}))?.position);
+            if (askedAt !== start) return;
+            const now = Date.now();
+            if (!Number.isFinite(pos) || key !== reportKey() || !Spicetify.Player.isPlaying()) return;
+            const at = (start + now) / 2;
+            const before = lastAnswer;
+            lastAnswer = { key, at, pos };
+            if (before?.key !== key || Math.abs((pos - before.pos) - (at - before.at)) > STEADY_MS) return;
+            const off = pos - (Spicetify.Player.getProgress() - (now - at));
+            positionFix = { key, ms: Math.abs(off) >= FIX_MIN_MS ? off : 0 };
+        } catch (e) {
+        } finally {
+            if (askedAt === start) askedAt = 0;
         }
     }
 
@@ -214,7 +204,8 @@
     const RESOLVER_POLL_MS = 1500;
 
     async function cosmosGetWhenReady(url, trackUri, quiet = false, signal = null) {
-        if (!Spicetify.CosmosAsync?.get) return null;
+        const Spicetify = getApi();
+        if (!Spicetify?.CosmosAsync?.get) return null;
         const deadline = Date.now() + RESOLVER_WAIT_MS;
         let noted = false;
         for (;;) {
@@ -255,7 +246,7 @@
             const lines = res?.lyrics?.lines;
             const syncType = res?.lyrics?.syncType;
             if (!lines?.length) {
-                dbg(`Spotify: no lyrics for ${trackId} (syncType: ${syncType || "none"})`);
+                dbg(`Spotify: no lyrics for ${trackId}`);
                 return null;
             }
             if (syncType === "LINE_SYNCED") {
@@ -279,6 +270,7 @@
     }
 
     async function sendTrackAndLyrics(item) {
+        const Spicetify = getApi();
         const trackUri = item?.uri;
         if (!trackUri || fetchingUris.has(trackUri)) return;
 
@@ -300,7 +292,7 @@
 
         const ctl = new AbortController();
         fetchingUris.set(trackUri, ctl);
-        const abandoned = () => ctl.signal.aborted || Spicetify.Player.data?.item?.uri !== trackUri;
+        const abandoned = () => ctl.signal.aborted || Spicetify?.Player?.data?.item?.uri !== trackUri;
 
         try {
             let found = null;
@@ -309,7 +301,7 @@
                 if (abandoned()) return;
                 if (i > 0) {
                     await new Promise(r => setTimeout(r, 1500));
-                    if (Spicetify.Player.data?.item?.uri !== trackUri) return;
+                    if (Spicetify?.Player?.data?.item?.uri !== trackUri) return;
                 }
                 const pass = {};
                 attempts++;
@@ -335,7 +327,7 @@
                 ...(found ? found.lyrics : { mode: "none", synced: [], plain: [] })
             });
 
-            if (Spicetify.Player.data?.item?.uri === trackUri) {
+            if (Spicetify?.Player?.data?.item?.uri === trackUri) {
                 schedulePrefetch();
                 fetchBeats(trackUri);
             }
@@ -345,7 +337,8 @@
     }
 
     function reportState() {
-        const item = Spicetify.Player.data?.item;
+        const Spicetify = getApi();
+        const item = Spicetify?.Player?.data?.item;
         if (!item) return;
         const durMs = parseInt(item.metadata?.["duration"] || item.duration_ms || 0);
         const playing = Spicetify.Player.isPlaying();
@@ -363,7 +356,7 @@
 
     function callPlayer(name, ...args) {
         try {
-            const P = Spicetify.Player;
+            const P = getApi()?.Player;
             return typeof P?.[name] === "function" ? P[name](...args) : undefined;
         } catch (e) { return undefined; }
     }
@@ -414,11 +407,12 @@
     }
 
     function readQueue() {
+        const Spicetify = getApi();
         const sources = [
-            () => Spicetify.Player.data?.nextItems,
-            () => Spicetify.Queue?.nextTracks,
+            () => Spicetify?.Player?.data?.nextItems,
+            () => Spicetify?.Queue?.nextTracks,
             () => {
-                const q = Spicetify.Platform?.PlayerAPI?._queue?._queueState;
+                const q = Spicetify?.Platform?.PlayerAPI?._queue?._queueState;
                 return q ? [...(q.queued || []), ...(q.nextUp || [])] : null;
             },
         ];
@@ -458,8 +452,9 @@
     }
 
     async function prefetchNext() {
+        const Spicetify = getApi();
         if (fetchingUris.size) return;
-        const cur = Spicetify.Player.data?.item?.uri;
+        const cur = Spicetify?.Player?.data?.item?.uri;
         const uri = readQueue()[0]?.uri || "";
         if (!uri.startsWith("spotify:track:") || uri === cur || prefetchTried.has(uri)) return;
         prefetchTried.add(uri);
@@ -471,7 +466,8 @@
 
     const beatsTried = new Set();
     async function fetchBeats(trackUri) {
-        if (typeof Spicetify.getAudioData !== "function" || beatsTried.has(trackUri)) return;
+        const Spicetify = getApi();
+        if (typeof Spicetify?.getAudioData !== "function" || beatsTried.has(trackUri)) return;
         beatsTried.add(trackUri);
         if (beatsTried.size > 200) beatsTried.delete(beatsTried.values().next().value);
         try {
@@ -487,6 +483,8 @@
     let tickCount = 0;
 
     async function tick() {
+        const Spicetify = getApi();
+        if (!Spicetify?.Player) return;
         if (++tickCount % 4 === 0) {
             try { sendQueue(false); sendPlayerState(false); } catch (e) {}
         }
@@ -516,16 +514,6 @@
         send({ type: "position", position_ms: posMs, duration_ms: durMs, is_playing: playing });
     }
 
-    setInterval(tick, 500);
-    watchForFreezes();
-    if (typeof Spicetify.Player.addEventListener === "function") {
-        Spicetify.Player.addEventListener("songchange", () => {
-            lastTrackUri = "";
-            currentLyrics = null;
-            abandonStaleFetches(Spicetify.Player.data?.item?.uri);
-            tick().catch(() => {});
-        });
-        Spicetify.Player.addEventListener("onplaypause", () => { tick().catch(() => {}); });
-    }
     connect();
+    setInterval(tick, 500);
 })();
