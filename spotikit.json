@@ -1,0 +1,14 @@
+{
+  "type": "extension",
+  "name": "Statusify Bridge",
+  "description": "Custom bridge extension",
+  "branch": "main",
+  "readme": "README.md",
+  "authors": [
+    {
+      "name": "nonconcealed",
+      "url": "https://github.com"
+    }
+  ],
+  "main": "statusify.js"
+}
